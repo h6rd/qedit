@@ -56,7 +56,13 @@ pub fn highlight(code: &str, ext: &str, dark: bool, plain: Color32, size: f32) -
         } else {
             (c.len_utf8(), plain)
         };
-        job.append(&rest[..len], 0.0, TextFormat::simple(FontId::monospace(size), color));
+        match job.sections.last_mut() {
+            Some(last) if last.format.color == color => {
+                job.text.push_str(&rest[..len]);
+                last.byte_range.end = job.text.len();
+            }
+            _ => job.append(&rest[..len], 0.0, TextFormat::simple(FontId::monospace(size), color)),
+        }
         i += len;
     }
     job

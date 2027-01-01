@@ -1,22 +1,12 @@
 # QEdit
 
-Lightweight code editor for Linux (Python, HTML, CSS, JS).
+A small, fast code editor.
 
-## Install
+![QEdit](assets/screenshot.png)
 
-From source or from an unpacked release archive:
+## Features
 
-```sh
-sh install.sh
-```
-
-## Release
-
-```sh
-git tag -a v0.2.0 -m v0.2.0
-git push origin HEAD --follow-tags
-```
-
-## Shortcuts
-
-Ctrl+O open folder, Ctrl+S save, Ctrl+B sidebar, Ctrl+J output.
+- Source control: stage, commit, amend, sync, branches, tags, stash, history graph and side-by-side diff
+- Built-in Live Server that reloads the page as you type
+- Material 3 interface with Google Sans Flex and Material Symbols
+- Dark and light themes, plus Dux Shell themes that follow your wallpaper colors
