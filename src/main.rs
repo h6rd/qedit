@@ -10,8 +10,10 @@ mod views;
 mod git_view;
 mod gutter;
 mod icons;
+mod ui;
 
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Sense};
+use egui_material3::{ButtonSize, ColorRole, IconButtonSize, MaterialButton, MaterialIconButton};
 use server::Live;
 use std::{collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, process::Command, sync::{atomic::Ordering, mpsc, Arc}, thread, time::{Duration, Instant, SystemTime}};
 use theme::Mode;
@@ -23,6 +25,8 @@ enum View { Files, Search, Git, Settings }
 
 struct App {
     root: PathBuf,
+    recent: Vec<PathBuf>,
+    switch_armed: Option<PathBuf>,
     expanded: HashSet<PathBuf>,
     view: View,
     sidebar: bool,
@@ -70,6 +74,13 @@ fn name(p: &Path) -> String { p.file_name().map_or_else(|| p.display().to_string
 
 fn ext(p: &Path) -> String { p.extension().map_or(String::new(), |e| e.to_string_lossy().to_lowercase()) }
 
+const RECENT: usize = 8;
+
+fn pretty(p: &Path) -> String {
+    let parent = p.parent().map_or(String::new(), |d| d.strip_prefix(theme::home()).map_or_else(|_| d.display().to_string(), |r| Path::new("~").join(r).display().to_string()));
+    format!("{}  ·  {}", name(p), parent.trim_end_matches('/'))
+}
+
 fn badge(p: &Path) -> (&'static str, Color32) {
     match ext(p).as_str() {
         "py" => ("Py", Color32::from_rgb(77, 150, 210)),
@@ -83,11 +94,13 @@ fn badge(p: &Path) -> (&'static str, Color32) {
 }
 
 fn row(ui: &mut egui::Ui, depth: usize, chevron: Option<bool>, path: &Path, label: &str, selected: bool, tint: Option<Color32>) -> egui::Response {
-    let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width().max(200.0), 22.0), Sense::click());
-    let v = ui.visuals();
-    if selected || res.hovered() {
-        ui.painter().rect_filled(rect, 11.0, if selected { v.selection.bg_fill } else { v.faint_bg_color });
+    let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width().max(200.0), 28.0), Sense::click());
+    ui::state(ui, &res, rect, 10, selected);
+    if selected {
+        let mark = Rect::from_center_size(pos2(rect.left() + 3.0, rect.center().y), vec2(3.0, 14.0));
+        ui.painter().rect_filled(mark, 2, ui::color(ui, ColorRole::Primary));
     }
+    let v = ui.visuals();
     let x = rect.left() + 8.0 + depth as f32 * 12.0;
     let y = rect.center().y;
     let (icon, color) = match chevron {
@@ -100,23 +113,9 @@ fn row(ui: &mut egui::Ui, depth: usize, chevron: Option<bool>, path: &Path, labe
 }
 
 fn activity(ui: &mut egui::Ui, view: View, selected: bool, tip: &str) -> bool {
-    let (rect, res) = ui.allocate_exact_size(vec2(56.0, 44.0), Sense::click());
-    let v = ui.visuals();
-    let t = ui.ctx().animate_bool(res.id, selected);
-    if selected || res.hovered() {
-        shapes::blob(ui.painter(), rect.center(), 21.0, 9.0, 0.14 * t, 0.7 * t, if selected { v.selection.bg_fill } else { v.faint_bg_color });
-    }
-    let color = if selected || res.hovered() { v.text_color() } else { v.text_color().gamma_multiply(0.6) };
-    let icon = match view { View::Files => icons::FOLDER_COPY, View::Git => icons::FORK_RIGHT, View::Settings => icons::SETTINGS, View::Search => "" };
-    if view == View::Search {
-        let center = rect.center() - vec2(2.0, 2.0);
-        let stroke = egui::Stroke::new(2.0_f32, color);
-        ui.painter().circle_stroke(center, 6.5, stroke);
-        ui.painter().line_segment([center + vec2(4.8, 4.8), center + vec2(10.0, 10.0)], stroke);
-    } else {
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, icons::font(22.0), color);
-    }
-    res.on_hover_text(tip).clicked()
+    let icon = match view { View::Files => "folder_copy", View::Search => "search", View::Git => "fork_right", View::Settings => "settings" };
+    let button = if selected { MaterialIconButton::filled_tonal(icon) } else { MaterialIconButton::standard(icon) };
+    ui.vertical_centered(|ui| ui.add(button.size(IconButtonSize::Small).label(tip)).on_hover_text(tip).clicked()).inner
 }
 
 impl App {
@@ -137,8 +136,9 @@ impl App {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let accent = saved["accent"].as_str().and_then(|s| Color32::from_hex(s).ok()).unwrap_or(theme::ACCENT);
         theme::apply(&cc.egui_ctx, mode, accent);
+        let recent = saved["recent"].as_array().map_or_else(Vec::new, |list| list.iter().filter_map(|v| v.as_str().map(PathBuf::from)).filter(|p| p.is_dir()).take(RECENT).collect());
         let mut app = App {
-            root, expanded: HashSet::new(), view: View::Files, sidebar: true, panel: false, dialog: None, gutter: Default::default(), prompt: None, top: PathBuf::new(), marks: HashMap::new(), settings_open: false, tick: Instant::now(),
+            recent, switch_armed: None, root, expanded: HashSet::new(), view: View::Files, sidebar: true, panel: false, dialog: None, gutter: Default::default(), prompt: None, top: PathBuf::new(), marks: HashMap::new(), settings_open: false, tick: Instant::now(),
             tabs: Vec::new(), active: 0, reveal: false, cursor: (1, 1), mode, accent, search: Default::default(), selection: None, formatting: None, previews: HashSet::new(), markdown: Default::default(),
             font: saved["font"].as_f64().unwrap_or(14.0) as f32, hidden: saved["hidden"].as_bool().unwrap_or(true),
             stamp: theme::dux_stamp(), live: Arc::new(Live::default()), server: None,
@@ -147,7 +147,7 @@ impl App {
         };
         app.zoom = saved["zoom"].as_f64().unwrap_or(1.0) as f32;
         cc.egui_ctx.set_zoom_factor(app.zoom);
-        if remember { app.store(); }
+        if remember || app.recent.is_empty() { app.push_recent(); app.store(); }
         app.refresh();
         if let Some(f) = file { app.open(f); }
         app
@@ -155,7 +155,7 @@ impl App {
 
     fn store(&self) {
         let label = theme::MODES.iter().find(|m| m.0 == self.mode).map_or("Dark", |m| m.1);
-        let json = serde_json::json!({ "theme": label, "font": self.font, "hidden": self.hidden, "folder": self.root, "zoom": self.zoom, "accent": format!("#{:02x}{:02x}{:02x}", self.accent.r(), self.accent.g(), self.accent.b()) });
+        let json = serde_json::json!({ "theme": label, "font": self.font, "hidden": self.hidden, "folder": self.root, "recent": self.recent, "zoom": self.zoom, "accent": format!("#{:02x}{:02x}{:02x}", self.accent.r(), self.accent.g(), self.accent.b()) });
         if let Some(dir) = config().parent() {
             let _ = fs::create_dir_all(dir).and_then(|_| fs::write(config(), json.to_string()));
         }
@@ -227,13 +227,60 @@ impl App {
         });
     }
 
+    fn push_recent(&mut self) {
+        let root = self.root.clone();
+        self.recent.retain(|p| *p != root);
+        self.recent.insert(0, root);
+        self.recent.truncate(RECENT);
+    }
+
     fn set_root(&mut self, p: PathBuf) {
+        let p = p.canonicalize().unwrap_or(p);
+        if p == self.root { self.view = View::Files; return; }
+        if self.tabs.iter().any(|t| t.dirty) && self.switch_armed.as_ref() != Some(&p) {
+            self.status = "Unsaved changes. Open the project again to discard them".into();
+            self.switch_armed = Some(p);
+            return;
+        }
         self.stop_server();
+        self.search.release();
+        self.search = Default::default();
+        self.gutter = Default::default();
+        self.scm = Default::default();
+        self.tabs.clear();
+        self.active = 0;
+        self.selection = None;
+        self.previews.clear();
+        self.formatting = None;
+        self.job = None;
+        self.prompt = None;
+        self.discard = None;
+        self.close_armed = None;
+        self.switch_armed = None;
+        self.quit_armed = false;
+        self.cursor = (1, 1);
+        self.message.clear();
+        self.log.clear();
+        self.status.clear();
         self.root = p;
+        self.push_recent();
         self.store();
         self.expanded.clear();
         self.view = View::Files;
+        self.settings_open = false;
         self.refresh();
+    }
+
+    fn recent_pick(&mut self, ctx: &egui::Context, res: &egui::Response) {
+        let list: Vec<PathBuf> = self.recent.iter().filter(|p| **p != self.root && p.is_dir()).cloned().collect();
+        let labels: Vec<String> = list.iter().map(|p| pretty(p)).collect();
+        let mut items = vec![("Open Folder…", true)];
+        items.extend(labels.iter().map(|l| (l.as_str(), true)));
+        match ui::dropdown(ctx, res, &items) {
+            Some(0) => self.pick(ctx, true),
+            Some(i) => self.set_root(list[i - 1].clone()),
+            None => {}
+        }
     }
 
     fn go_live(&mut self) {
@@ -273,34 +320,27 @@ impl App {
         let (mut select, mut closing, mut action) = (None, None, None);
         egui::ScrollArea::horizontal().id_salt("tabs").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 1.0;
+                ui.spacing_mut().item_spacing.x = 4.0;
                 for (i, t) in self.tabs.iter().enumerate() {
                     let v = ui.visuals().clone();
                     let label = if t.diff.is_some() { format!("{} (diff)", name(&t.path)) } else { name(&t.path) };
                     let galley = ui.painter().layout_no_wrap(label, FontId::proportional(13.5), v.text_color());
-                    let (rect, res) = ui.allocate_exact_size(vec2(galley.size().x + 62.0, 35.0), Sense::click());
+                    let (rect, res) = ui.allocate_exact_size(vec2(galley.size().x + 62.0, 34.0), Sense::click());
                     let on = i == self.active;
-                    if on { ui.painter().rect_filled(rect.shrink2(vec2(0.0, 1.0)), 17.0, v.faint_bg_color); }
+                    ui::state(ui, &res, rect, 12, on);
                     let (icon, color) = badge(&t.path);
                     ui.painter().text(pos2(rect.left() + 16.0, rect.center().y), Align2::CENTER_CENTER, icon, FontId::monospace(11.0), color);
                     ui.painter().galley(pos2(rect.left() + 30.0, rect.center().y - galley.size().y / 2.0), galley, v.text_color());
-                    let cross = Rect::from_center_size(pos2(rect.right() - 15.0, rect.center().y), vec2(20.0, 20.0));
+                    let cross = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), vec2(20.0, 20.0));
                     let over = res.hovered() && ui.rect_contains_pointer(cross);
-                    if over { ui.painter().rect_filled(cross, 4.0, v.selection.bg_fill); }
-                    if t.dirty && !over { ui.painter().circle_filled(cross.center(), 4.5, v.text_color()); }
-                    else { ui.painter().text(cross.center(), Align2::CENTER_CENTER, icons::CLOSE, icons::font(15.0), v.text_color()); }
+                    if over { ui.painter().rect_filled(cross, 10, v.text_color().gamma_multiply(0.14)); }
+                    if t.dirty && !over { ui.painter().circle_filled(cross.center(), 4.0, v.selection.stroke.color); }
+                    else if on || res.hovered() { ui.painter().text(cross.center(), Align2::CENTER_CENTER, icons::CLOSE, icons::font(15.0), v.text_color()); }
                     let hit = res.clicked() && res.interact_pointer_pos().is_some_and(|p| cross.expand(3.0).contains(p));
                     if hit || res.middle_clicked() { closing = Some(i); } else if res.clicked() { select = Some(i); }
                     if on && self.reveal { res.scroll_to_me(None); }
-                    res.context_menu(|ui| {
-                        ui.set_min_width(190.0);
-                        for item in ["Close", "Close Others", "Close to the Right", "Close All", "Copy Path", "Reveal in Explorer"] {
-                            if ui.add(egui::Button::new(item).frame(false)).clicked() {
-                                action = Some((item, i));
-                                ui.close_menu();
-                            }
-                        }
-                    });
+                    const ITEMS: [&str; 6] = ["Close", "Close Others", "Close to the Right", "Close All", "Copy Path", "Reveal in Explorer"];
+                    if let Some(k) = ui::context(&res, &ITEMS.map(|item| (item, true))) { action = Some((ITEMS[k], i)); }
                 }
             });
         });
@@ -314,7 +354,7 @@ impl App {
         let Some(path) = self.tabs.get(i).map(|t| t.path.clone()) else { return };
         match item {
             "Close" => self.close(i),
-            "Copy Path" => ui.output_mut(|o| o.copied_text = path.display().to_string()),
+            "Copy Path" => ui.ctx().copy_text(path.display().to_string()),
             "Reveal in Explorer" => {
                 for dir in path.ancestors().skip(1).take_while(|d| *d != self.root) { self.expanded.insert(dir.to_path_buf()); }
                 self.view = View::Files;
@@ -341,7 +381,7 @@ impl App {
 
     fn editor(&mut self, ui: &mut egui::Ui) {
         if self.previewing() {
-            self.show_preview(ui);
+            egui::Frame::NONE.inner_margin(egui::Margin::same(12)).show(ui, |ui| self.show_preview(ui));
             return;
         }
         self.find_widget(ui);
@@ -349,15 +389,26 @@ impl App {
         let target = self.reveal_target(ui.ctx());
         let marks = &self.gutter.marks;
         let (dark, color, size) = (self.mode.dark(), ui.visuals().text_color(), self.font);
-        let Some(t) = self.tabs.get_mut(self.active) else {
+        if self.tabs.get(self.active).is_none() {
+            let list: Vec<PathBuf> = self.recent.iter().filter(|p| **p != self.root && p.is_dir()).take(5).cloned().collect();
+            let mut open = None;
             ui.vertical_centered(|ui| {
-                ui.add_space((ui.available_height() / 2.0 - 190.0).max(16.0));
+                ui.add_space((ui.available_height() / 2.0 - 260.0).max(16.0));
                 ui.add(egui::Image::new(egui::include_image!("../assets/qedit.svg")).fit_to_exact_size(vec2(160.0, 160.0)));
                 ui.add_space(20.0);
                 ui.weak("Ctrl+O  Open Folder\nCtrl+S  Save\nCtrl+F  Find\nCtrl+H  Replace\nCtrl+Shift+F  Search in Files\nShift+Alt+F  Format\nCtrl+B  Sidebar\nCtrl+J  Output");
+                if !list.is_empty() {
+                    ui.add_space(20.0);
+                    ui.strong("Recent projects");
+                    for path in &list {
+                        if ui.add(MaterialButton::text(pretty(path)).size(ButtonSize::ExtraSmall).leading_icon("folder_open")).clicked() { open = Some(path.clone()); }
+                    }
+                }
             });
+            if let Some(path) = open { self.set_root(path); }
             return;
-        };
+        }
+        let Some(t) = self.tabs.get_mut(self.active) else { return };
         let kind = ext(&t.path);
         if let Some(d) = &t.diff { views::show_diff(ui, d, &kind, dark, size); return; }
         let cursor = &mut self.cursor;
@@ -367,43 +418,41 @@ impl App {
         let formattable = format::supported(&kind);
         let area = egui::ScrollArea::both().id_salt(&t.path).auto_shrink(false).show(ui, |ui| {
             ui.horizontal_top(|ui| {
+                ui.add_space(6.0);
                 let numbers: Vec<String> = (1..=t.text.split('\n').count()).map(|n| format!("{n:>5}")).collect();
                 ui.vertical(|ui| {
                     ui.add_space(2.0);
                     ui.add(egui::Label::new(egui::RichText::new(numbers.join("\n")).font(FontId::monospace(size)).weak()).extend());
                 });
                 ui.add_space(8.0);
-                let mut layouter = |ui: &egui::Ui, s: &str, _: f32| {
-                    let job = syntax::highlight(s, &kind, dark, color, size);
-                    ui.fonts(|f| f.layout_job(job))
+                let mut layouter = |ui: &egui::Ui, s: &dyn egui::TextBuffer, _: f32| {
+                    let job = syntax::highlight(s.as_str(), &kind, dark, color, size);
+                    ui.fonts_mut(|f| f.layout_job(job))
                 };
                 let secondary = ui.input(|i| i.pointer.secondary_down() || i.pointer.secondary_released() || i.pointer.button_pressed(egui::PointerButton::Secondary));
-                let mut out = egui::TextEdit::multiline(&mut t.text).id(search::Search::id(&t.path)).code_editor().frame(false)
+                let mut out = egui::TextEdit::multiline(&mut t.text).id(search::Search::id(&t.path)).code_editor().frame(egui::Frame::NONE)
                     .desired_width(f32::INFINITY).desired_rows(40).layouter(&mut layouter).show(ui);
                 changed = out.response.changed();
                 if !secondary || changed {
                     *selection = out.state.cursor.char_range()
-                        .map(|r| (r.primary.index.min(r.secondary.index), r.primary.index.max(r.secondary.index)))
+                        .map(|r| (r.primary.index.0.min(r.secondary.index.0), r.primary.index.0.max(r.secondary.index.0)))
                         .filter(|(a, b)| a != b);
                 } else if let Some((a, b)) = *selection {
                     out.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(a), egui::text::CCursor::new(b))));
                     out.state.clone().store(ui.ctx(), out.response.id);
                     ui.ctx().request_repaint();
                 }
-                out.response.context_menu(|ui| {
-                    ui.set_min_width(200.0);
-                    if ui.add_enabled(formattable && selection.is_some(), egui::Button::new("Format Selection").frame(false)).clicked() {
-                        format = Some(true);
-                        ui.close_menu();
-                    }
-                    if ui.add_enabled(formattable, egui::Button::new("Format File").shortcut_text("Shift+Alt+F").frame(false)).clicked() {
-                        format = Some(false);
-                        ui.close_menu();
-                    }
-                });
+                let items = [("Format Selection", formattable && selection.is_some()), ("Format File  (Shift+Alt+F)", formattable)];
+                if let Some(k) = ui::context(&out.response.response, &items) { format = Some(k == 0); }
                 gutter::side(ui.painter(), out.galley_pos, &out.galley, marks);
                 self.search.paint(ui, &out.galley, out.galley_pos, &t.text, target);
-                if let Some(r) = out.cursor_range { *cursor = (r.primary.pcursor.paragraph + 1, r.primary.pcursor.offset + 1); }
+                if let Some(r) = out.cursor_range {
+                    let (mut line, mut col) = (1, 1);
+                    for c in t.text.chars().take(r.primary.index.0) {
+                        if c == '\n' { line += 1; col = 1; } else { col += 1; }
+                    }
+                    *cursor = (line, col);
+                }
             });
         });
         gutter::overview(ui, area.inner_rect, marks, t.text.split('\n').count());
@@ -418,27 +467,24 @@ impl App {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
-            ui.spacing_mut().interact_size.y = 24.0;
-            ui.spacing_mut().button_padding.y = 3.0;
-            if self.repo && ui.button(format!("{} {}  {}±  {}{} {}{}", icons::CALL_SPLIT, self.branch, self.changes.len(), icons::ARROW_DOWNWARD, self.scm.behind, icons::ARROW_UPWARD, self.scm.ahead)).clicked() { self.view = View::Git; self.sidebar = true; self.settings_open = false; }
-            if ui.selectable_label(self.panel, "Output").clicked() { self.panel = !self.panel; }
-            ui.weak(&self.status);
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if self.repo && ui::chip(ui, &format!("{} {}  {}±  {}{} {}{}", icons::CALL_SPLIT, self.branch, self.changes.len(), icons::ARROW_DOWNWARD, self.scm.behind, icons::ARROW_UPWARD, self.scm.ahead), false).clicked() { self.view = View::Git; self.sidebar = true; self.settings_open = false; }
+            if ui::chip(ui, "Output", self.panel).clicked() { self.panel = !self.panel; }
+            ui.weak(egui::RichText::new(&self.status).size(12.5));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let kind = self.tabs.get(self.active).map(|t| ext(&t.path));
                 if let Some((_, port)) = &self.server {
-                    if ui.button(format!("{} Stop :{port}", icons::STOP)).clicked() { self.stop_server(); }
-                } else if matches!(kind.as_deref(), Some("html" | "htm")) && ui.button(format!("{} Go Live", icons::PLAY_ARROW)).clicked() {
+                    if ui::chip(ui, &format!("{} Stop :{port}", icons::STOP), true).clicked() { self.stop_server(); }
+                } else if matches!(kind.as_deref(), Some("html" | "htm")) && ui::chip(ui, &format!("{} Go Live", icons::PLAY_ARROW), false).clicked() {
                     self.go_live();
                 }
                 if kind.as_deref() == Some("md") {
-                    let label = if self.previewing() { "Source" } else { "Preview" };
-                    let v = ui.visuals();
-                    let button = egui::Button::new(egui::RichText::new(label).color(v.panel_fill).strong()).fill(v.selection.stroke.color).rounding(12.0);
-                    if ui.add(button).clicked() { self.toggle_preview(); }
+                    let previewing = self.previewing();
+                    if ui::chip(ui, if previewing { "Source" } else { "Preview" }, true).clicked() { self.toggle_preview(); }
                 }
                 if let Some(k) = kind {
-                    ui.weak(k.to_uppercase());
-                    ui.weak(format!("Ln {}, Col {}", self.cursor.0, self.cursor.1));
+                    ui.weak(egui::RichText::new(k.to_uppercase()).size(12.5));
+                    ui.weak(egui::RichText::new(format!("Ln {}, Col {}", self.cursor.0, self.cursor.1)).size(12.5));
                 }
             });
         });
@@ -446,7 +492,9 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    fn ui(&mut self, root: &mut egui::Ui, _: &mut eframe::Frame) {
+        let context = root.ctx().clone();
+        let ctx = &context;
         if self.view != View::Search { self.search.release(); }
         if let Some(result) = self.dialog.as_ref().and_then(|r| r.try_recv().ok()) {
             self.dialog = None;
@@ -502,15 +550,15 @@ impl eframe::App for App {
         if key(egui::Key::B) { self.sidebar = !self.sidebar; }
         if key(egui::Key::J) { self.panel = !self.panel; }
 
-        let style = ctx.style();
+        let style = ctx.global_style();
         let v = &style.visuals;
-        let side = egui::Frame::none().fill(v.panel_fill);
-        let main = egui::Frame::none().fill(v.extreme_bg_color);
+        let side = egui::Frame::new().fill(v.panel_fill);
+        let (base, card) = (v.panel_fill, v.extreme_bg_color);
 
-        egui::TopBottomPanel::bottom("status").exact_height(42.0).frame(side.inner_margin(egui::Margin::symmetric(14.0, 7.0))).show(ctx, |ui| self.status_bar(ui));
-        egui::SidePanel::left("activity").exact_width(56.0).resizable(false).frame(side).show(ctx, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.add_space(10.0);
+        egui::Panel::bottom("status").exact_size(30.0).show_separator_line(false).frame(side.inner_margin(egui::Margin::symmetric(12, 2))).show(root, |ui| self.status_bar(ui));
+        egui::Panel::left("activity").exact_size(56.0).resizable(false).show_separator_line(false).frame(side).show(root, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.add_space(8.0);
             for (view, tip) in [(View::Files, "Files"), (View::Search, "Search"), (View::Git, "Git"), (View::Settings, "Settings")] {
                 let on = if view == View::Settings { self.settings_open } else { !self.settings_open && self.sidebar && self.view == view };
                 if activity(ui, view, on, tip) {
@@ -525,7 +573,7 @@ impl eframe::App for App {
             }
         });
         if self.sidebar && !self.settings_open {
-            egui::SidePanel::left("side").default_width(270.0).width_range(200.0..=500.0).show_separator_line(false).frame(side.inner_margin(egui::Margin::same(8.0))).show(ctx, |ui| {
+            egui::Panel::left("side").default_size(270.0).size_range(200.0..=500.0).show_separator_line(false).frame(side.inner_margin(egui::Margin::same(8))).show(root, |ui| {
                 match self.view {
                     View::Git => self.source_control(ui),
                     View::Search => self.search_panel(ui),
@@ -534,22 +582,29 @@ impl eframe::App for App {
             });
         }
         if self.panel {
-            egui::TopBottomPanel::bottom("output").resizable(true).default_height(180.0).frame(main.inner_margin(egui::Margin::same(8.0))).show(ctx, |ui| {
+            let frame = egui::Frame::new().fill(card).corner_radius(20).inner_margin(egui::Margin::same(12)).outer_margin(egui::Margin { left: 0, right: 8, top: 0, bottom: 2 });
+            egui::Panel::bottom("output").resizable(true).default_size(180.0).show_separator_line(false).frame(frame).show(root, |ui| {
                 ui.strong("OUTPUT");
                 egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| { ui.monospace(&self.log); });
             });
         }
-        let (base, card) = (v.panel_fill, v.extreme_bg_color);
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(base).inner_margin(egui::Margin { left: 0.0, right: 6.0, top: 6.0, bottom: 0.0 })).show(ctx, |ui| {
-            egui::Frame::none().fill(card).rounding(12.0).inner_margin(egui::Margin::same(6.0)).show(ui, |ui| {
-                ui.set_min_size(ui.available_size());
-                if self.settings_open {
-                    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.settings_page(ui));
-                } else {
-                    if !self.tabs.is_empty() { self.tab_bar(ui); ui.add_space(4.0); }
-                    self.editor(ui);
+        let margin = egui::Margin { left: 0, right: 8, top: 8, bottom: 4 };
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(base).inner_margin(margin)).show(root, |ui| {
+            let area = ui.available_rect_before_wrap();
+            ui.painter().rect_filled(area, 20, card);
+            let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
+            inner.set_clip_rect(area.intersect(ui.clip_rect()));
+            let ui_painter = ui.painter().clone();
+            let ui = &mut inner;
+            if self.settings_open {
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.settings_page(ui));
+            } else {
+                if !self.tabs.is_empty() {
+                    egui::Frame::NONE.inner_margin(egui::Margin { left: 8, right: 8, top: 8, bottom: 0 }).show(ui, |ui| self.tab_bar(ui));
                 }
-            });
+                self.editor(ui);
+            }
+            ui::round_corners(&ui_painter, area, 20.0, base);
         });
         self.prompt_window(ctx);
         self.discard_window(ctx);

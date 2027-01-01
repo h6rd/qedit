@@ -110,7 +110,7 @@ fn table(ui: &mut egui::Ui, rows: &[Vec<String>]) {
     let widths: Vec<f32> = weights.iter().map(|w| 60.0 + space.max(0.0) * w / sum).collect();
     egui::ScrollArea::horizontal().show(ui, |ui| {
         let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-        egui::Frame::none().stroke(stroke).rounding(12.0).inner_margin(egui::Margin::same(8.0)).show(ui, |ui| {
+        egui::Frame::new().stroke(stroke).corner_radius(12).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for (index, row) in rows.iter().enumerate() {
                 let background = ui.painter().add(Shape::Noop);
@@ -179,8 +179,12 @@ impl App {
             column(ui, &t.text, cache);
             ui.add_space(32.0);
         });
-        if let Some(link) = ui.ctx().output_mut(|o| o.open_url.take()) {
-            if let Ok(mut child) = Command::new("xdg-open").arg(&link.url).spawn() {
+        let link = ui.ctx().output_mut(|o| {
+            let i = o.commands.iter().position(|c| matches!(c, egui::OutputCommand::OpenUrl(_)))?;
+            match o.commands.remove(i) { egui::OutputCommand::OpenUrl(link) => Some(link.url), _ => None }
+        });
+        if let Some(url) = link {
+            if let Ok(mut child) = Command::new("xdg-open").arg(&url).spawn() {
                 std::thread::spawn(move || child.wait());
             }
         }

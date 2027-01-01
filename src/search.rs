@@ -1,5 +1,6 @@
-use super::{badge, icons, name, App, Tab, View};
-use eframe::egui::{self, pos2, text::{CCursor, CCursorRange, LayoutJob}, vec2, Align2, FontId, Rect, Sense, Stroke, TextFormat};
+use super::{badge, icons, name, ui, App, Tab, View};
+use egui_material3::{ButtonSize, MaterialButton};
+use eframe::egui::{self, pos2, text::{CCursor, CCursorRange, LayoutJob}, vec2, Align2, FontId, Rect, Sense, Stroke, StrokeKind, TextFormat};
 use regex::{Regex, RegexBuilder};
 use std::{collections::{HashMap, HashSet}, fs, io::Read, path::{Path, PathBuf}, sync::{atomic::{AtomicU64, Ordering}, mpsc, Arc}, thread, time::{Duration, Instant}};
 
@@ -23,9 +24,9 @@ impl Query {
         Some(RegexBuilder::new(&pattern).case_insensitive(!self.case).multi_line(true).build().map_err(|_| "Invalid regex".to_string()))
     }
 
-    fn toggles(&mut self, ui: &mut egui::Ui) {
+    fn toggles(&mut self, panel: &mut egui::Ui) {
         for (on, label, tip) in [(&mut self.case, "Aa", "Match Case"), (&mut self.word, "ab", "Match Whole Word"), (&mut self.regex, ".*", "Use Regular Expression")] {
-            if ui.selectable_label(*on, label).on_hover_text(tip).clicked() { *on = !*on; }
+            if ui::chip(panel, label, *on).on_hover_text(tip).clicked() { *on = !*on; }
         }
     }
 }
@@ -67,7 +68,7 @@ pub struct Search {
     goto: Option<(PathBuf, usize, usize)>,
 }
 
-fn editor_id(path: &Path) -> egui::Id { egui::Id::new(("editor", path)) }
+fn editor_id(path: &Path) -> egui::Id { egui::Id::unique(("editor", path)) }
 
 fn matches(re: &Regex, text: &str) -> Vec<(usize, usize)> {
     re.find_iter(text).filter(|m| !m.is_empty()).map(|m| (m.start(), m.end())).collect()
@@ -131,7 +132,7 @@ fn hits(re: &Regex, text: &str, room: usize) -> Vec<Hit> {
 }
 
 fn char_rect(galley: &egui::Galley, index: usize) -> Rect {
-    galley.pos_from_cursor(&galley.from_ccursor(CCursor::new(index)))
+    galley.pos_from_cursor(CCursor::new(index))
 }
 
 fn span(galley: &egui::Galley, origin: egui::Pos2, text: &str, start: usize, end: usize) -> Rect {
@@ -148,7 +149,7 @@ impl App {
         let selected = egui::text_edit::TextEditState::load(ctx, editor_id(&t.path))
             .and_then(|s| s.cursor.char_range())
             .map(|r| {
-                let (a, b) = (r.primary.index.min(r.secondary.index), r.primary.index.max(r.secondary.index));
+                let (a, b) = (r.primary.index.0.min(r.secondary.index.0), r.primary.index.0.max(r.secondary.index.0));
                 t.text.chars().skip(a).take(b - a).collect::<String>()
             })
             .filter(|s| !s.is_empty() && !s.contains('\n'));
@@ -179,7 +180,7 @@ impl App {
         let s = &mut self.search;
         let (mut close, mut changed) = (false, false);
         let corner = ui.max_rect().right_top() + vec2(-14.0, 4.0);
-        egui::Area::new(egui::Id::new("find")).order(egui::Order::Foreground).pivot(Align2::RIGHT_TOP).fixed_pos(corner).show(ui.ctx(), |ui| {
+        egui::Area::new(egui::Id::unique("find")).order(egui::Order::Foreground).pivot(Align2::RIGHT_TOP).fixed_pos(corner).show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 let before = s.find.clone();
                 let (mut step, mut one, mut all) = (0i32, false, false);
@@ -187,7 +188,7 @@ impl App {
                 let found = match &re { Some(Ok(re)) => matches(re, &t.text), _ => Vec::new() };
                 ui.horizontal(|ui| {
                     let arrow = if s.expanded { icons::KEYBOARD_ARROW_DOWN } else { icons::CHEVRON_RIGHT };
-                    if ui.button(egui::RichText::new(arrow).font(icons::font(16.0))).on_hover_text("Toggle Replace").clicked() { s.expanded = !s.expanded; }
+                    if ui::icon(ui, arrow, "Toggle Replace").clicked() { s.expanded = !s.expanded; }
                     let field = ui.add(egui::TextEdit::singleline(&mut s.find.text).hint_text("Find").desired_width(220.0));
                     if s.focus { field.request_focus(); s.focus = false; }
                     if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -201,17 +202,17 @@ impl App {
                         _ => format!("{} of {}", s.current.min(found.len() - 1) + 1, found.len()),
                     };
                     ui.add_sized(vec2(80.0, 24.0), egui::Label::new(count));
-                    if ui.button(icons::ARROW_UPWARD).on_hover_text("Previous (Shift+Enter)").clicked() { step = -1; }
-                    if ui.button(icons::ARROW_DOWNWARD).on_hover_text("Next (Enter)").clicked() { step = 1; }
-                    if ui.button(icons::CLOSE).on_hover_text("Close (Esc)").clicked() { close = true; }
+                    if ui::icon(ui, icons::ARROW_UPWARD, "Previous (Shift+Enter)").clicked() { step = -1; }
+                    if ui::icon(ui, icons::ARROW_DOWNWARD, "Next (Enter)").clicked() { step = 1; }
+                    if ui::icon(ui, icons::CLOSE, "Close (Esc)").clicked() { close = true; }
                 });
                 if s.expanded {
                     ui.horizontal(|ui| {
-                        ui.add_space(44.0);
+                        ui.add_space(36.0);
                         let field = ui.add(egui::TextEdit::singleline(&mut s.find_with).hint_text("Replace").desired_width(220.0));
                         if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) { one = true; field.request_focus(); }
-                        if ui.button("Replace").clicked() { one = true; }
-                        if ui.button("Replace All").clicked() { all = true; }
+                        if ui.add(MaterialButton::filled_tonal("Replace").size(ButtonSize::ExtraSmall)).clicked() { one = true; }
+                        if ui.add(MaterialButton::text("Replace All").size(ButtonSize::ExtraSmall)).clicked() { all = true; }
                     });
                 }
                 if s.find != before {
@@ -292,7 +293,7 @@ impl Search {
             let rect = span(galley, origin, text, *start, *end);
             ui.painter().rect_filled(rect, 3.0, accent.gamma_multiply(if i == current { 0.45 } else { 0.2 }));
             if i == current {
-                ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0_f32, accent));
+                ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0_f32, accent), StrokeKind::Inside);
                 if self.jump {
                     ui.scroll_to_rect(rect, Some(egui::Align::Center));
                     self.jump = false;
@@ -399,7 +400,7 @@ impl App {
             s.global.toggles(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let label = if s.armed { "Confirm" } else { "Replace All" };
-                if ui.add_enabled(!s.results.is_empty() && s.job.is_none() && s.pending.is_none(), egui::Button::new(label)).clicked() {
+                if ui.add_enabled(!s.results.is_empty() && s.job.is_none() && s.pending.is_none(), MaterialButton::filled_tonal(label).size(ButtonSize::ExtraSmall)).clicked() {
                     if s.armed { action = Some(Action::Replace(None, None)); }
                     s.armed = !s.armed;
                 }
@@ -431,7 +432,7 @@ impl App {
             for file in &s.results {
                 let closed = s.collapsed.contains(&file.path);
                 let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
-                if res.hovered() { ui.painter().rect_filled(rect, 8.0, v.faint_bg_color); }
+                ui::state(ui, &res, rect, 10, false);
                 let y = rect.center().y;
                 let button = Rect::from_center_size(pos2(rect.right() - 32.0, y), vec2(60.0, 20.0));
                 let clip = ui.painter().with_clip_rect(Rect::from_min_max(rect.min, pos2(button.left() - 4.0, rect.bottom())).intersect(ui.clip_rect()));
@@ -457,7 +458,7 @@ impl App {
                 for hit in &file.hits {
                     let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
                     if !ui.is_rect_visible(rect) { continue; }
-                    if res.hovered() { ui.painter().rect_filled(rect, 8.0, v.faint_bg_color); }
+                    ui::state(ui, &res, rect, 10, false);
                     let button = Rect::from_center_size(pos2(rect.right() - 32.0, rect.center().y), vec2(60.0, 20.0));
                     let showing = res.hovered() && replacing;
                     let end = if showing { button.left() - 4.0 } else { rect.right() };

@@ -40,13 +40,13 @@ pub fn side(painter: &egui::Painter, origin: egui::Pos2, galley: &egui::Galley, 
     let x = origin.x - 8.0;
     for m in marks {
         let Some(first) = galley.rows.get(m.line.min(galley.rows.len().saturating_sub(1))) else { continue };
-        let top = origin.y + first.rect.top();
+        let top = origin.y + first.rect().top();
         if m.kind == Kind::Removed {
-            let y = if m.line >= galley.rows.len() { origin.y + first.rect.bottom() } else { top };
+            let y = if m.line >= galley.rows.len() { origin.y + first.rect().bottom() } else { top };
             painter.rect_filled(Rect::from_min_size(pos2(x - 2.0, y - 2.0), vec2(10.0, 4.0)), 2.0, color(m.kind));
         } else {
             let last = &galley.rows[(m.line + m.len - 1).min(galley.rows.len() - 1)];
-            let bar = Rect::from_min_max(pos2(x, top + 1.0), pos2(x + 4.0, origin.y + last.rect.bottom() - 1.0));
+            let bar = Rect::from_min_max(pos2(x, top + 1.0), pos2(x + 4.0, origin.y + last.rect().bottom() - 1.0));
             painter.rect_filled(bar, 2.0, color(m.kind));
         }
     }

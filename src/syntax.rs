@@ -1,4 +1,4 @@
-use eframe::egui::{text::LayoutJob, Color32, FontId, TextFormat};
+use eframe::egui::{text::{ByteIndex, LayoutJob}, Color32, FontId, TextFormat};
 
 const PY: &str = "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield self match case";
 const JS: &str = "async await break case catch class const continue default delete do else export extends false finally for from function if import in instanceof let new null of return super switch this throw true try typeof undefined var void while yield";
@@ -59,7 +59,7 @@ pub fn highlight(code: &str, ext: &str, dark: bool, plain: Color32, size: f32) -
         match job.sections.last_mut() {
             Some(last) if last.format.color == color => {
                 job.text.push_str(&rest[..len]);
-                last.byte_range.end = job.text.len();
+                last.byte_range.end = ByteIndex(job.text.len());
             }
             _ => job.append(&rest[..len], 0.0, TextFormat::simple(FontId::monospace(size), color)),
         }

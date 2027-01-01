@@ -1,4 +1,6 @@
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, FontId, FontTweak};
+use egui_material3::{fonts, tokens::typography};
+use std::sync::Arc;
 
 pub const FOLDER_COPY: &str = "\u{ebbd}";
 pub const FORK_RIGHT: &str = "\u{ebac}";
@@ -23,17 +25,19 @@ pub const CALL_SPLIT: &str = "\u{e0b6}";
 pub fn font(size: f32) -> FontId { FontId::new(size, FontFamily::Name("icons".into())) }
 
 pub fn install(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
+    let mut defs = FontDefinitions::default();
     let symbols: &'static [u8] = include_bytes!("../assets/fonts/icons.ttf");
     let inline = FontData::from_static(symbols).tweak(FontTweak { y_offset_factor: 0.12, ..Default::default() });
-    fonts.font_data.insert("ui".into(), FontData::from_static(include_bytes!("../assets/fonts/ui.ttf")));
-    fonts.font_data.insert("icons".into(), FontData::from_static(symbols));
-    fonts.font_data.insert("inline".into(), inline);
-    fonts.families.insert(FontFamily::Name("icons".into()), vec!["icons".into()]);
-    if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
-        list.insert(0, "ui".into());
-        list.insert(1, "inline".into());
+    defs.font_data.insert("icons".into(), Arc::new(FontData::from_static(symbols)));
+    defs.font_data.insert("inline".into(), Arc::new(inline));
+    defs.families.insert(FontFamily::Name("icons".into()), vec!["icons".into()]);
+    fonts::add_roboto(&mut defs);
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        if let Some(list) = defs.families.get_mut(&family) { list.insert(1, "inline".into()); }
     }
-    if let Some(list) = fonts.families.get_mut(&FontFamily::Monospace) { list.insert(1, "inline".into()); }
-    ctx.set_fonts(fonts);
+    fonts::add_symbols(&mut defs);
+    fonts::complete_weight_families(&mut defs);
+    typography::record_font_families(ctx, &defs);
+    typography::apply_text_styles(ctx);
+    ctx.set_fonts(defs);
 }

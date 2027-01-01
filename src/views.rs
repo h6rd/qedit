@@ -1,6 +1,7 @@
-use super::{icons, badge, name, row, App, Tab};
+use super::{icons, badge, name, row, ui, App, Tab};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Sense};
-use std::{collections::HashMap, fs, path::{Path, PathBuf}, process::Command};
+use egui_material3::{MaterialButton, MaterialDialog};
+use std::{cell::Cell, collections::HashMap, fs, path::{Path, PathBuf}, process::Command};
 
 pub struct Change { pub rel: String, pub code: char, pub staged: bool }
 pub struct Line { left: Option<(usize, String)>, right: Option<(usize, String)>, changed: bool }
@@ -86,22 +87,21 @@ pub fn show_diff(ui: &mut egui::Ui, d: &Diff, kind: &str, dark: bool, size: f32)
                 }
                 let Some((n, text)) = side else { continue };
                 p.text(pos2(cell.left() + 42.0, cell.center().y), Align2::RIGHT_CENTER, n, FontId::monospace(size - 2.0), color.gamma_multiply(0.45));
-                let galley = ui.fonts(|f| f.layout_job(super::syntax::highlight(text, kind, dark, color, size)));
+                let galley = ui.fonts_mut(|f| f.layout_job(super::syntax::highlight(text, kind, dark, color, size)));
                 p.galley(pos2(cell.left() + 52.0, cell.top() + 3.0), galley, color);
             }
         }
     });
 }
 
-fn menu(ui: &mut egui::Ui, path: &Path, root: bool, act: &mut Option<(&'static str, PathBuf)>) {
-    ui.set_min_width(180.0);
-    let items: &[&str] = if root { &["New File", "New Folder", "Open File", "Open Folder", "Copy Path"] } else { &["New File", "New Folder", "Rename", "Copy Path", "Move to Trash"] };
-    for item in items.iter().copied() {
-        if ui.add(egui::Button::new(item).frame(false)).clicked() {
-            *act = Some((item, path.to_path_buf()));
-            ui.close_menu();
-        }
-    }
+fn menu_items(root: bool) -> &'static [&'static str] {
+    if root { &["New File", "New Folder", "Open File", "Open Folder", "Copy Path"] } else { &["New File", "New Folder", "Rename", "Copy Path", "Move to Trash"] }
+}
+
+fn menu(res: &egui::Response, path: &Path, root: bool, act: &mut Option<(&'static str, PathBuf)>) {
+    let items = menu_items(root);
+    let list: Vec<(&str, bool)> = items.iter().map(|item| (*item, true)).collect();
+    if let Some(i) = ui::context(res, &list) { *act = Some((items[i], path.to_path_buf())); }
 }
 
 impl App {
@@ -175,7 +175,7 @@ impl App {
                 if is_file { *clicked = Some(path.clone()); }
                 else if !self.expanded.remove(&path) { self.expanded.insert(path.clone()); }
             }
-            res.context_menu(|ui| menu(ui, &path, false, act));
+            menu(&res, &path, false, act);
             if !is_file && open { self.tree(ui, &path, depth + 1, clicked, act); }
         }
     }
@@ -184,16 +184,22 @@ impl App {
         let root = self.root.clone();
         let (mut clicked, mut act) = (None, None);
         ui.horizontal(|ui| {
-            ui.strong(name(&root).to_uppercase());
+            let title = format!("{}  {}", name(&root).to_uppercase(), icons::KEYBOARD_ARROW_DOWN);
+            let project = ui::chip(ui, &title, false).on_hover_text("Recent projects");
+            self.recent_pick(ui.ctx(), &project);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.menu_button(icons::MORE_HORIZ, |ui| menu(ui, &root, true, &mut act));
+                let more = ui::icon(ui, icons::MORE_HORIZ, "");
+                let items = menu_items(true);
+                let list: Vec<(&str, bool)> = items.iter().map(|item| (*item, true)).collect();
+                if let Some(i) = ui::dropdown(ui.ctx(), &more, &list) { act = Some((items[i], root.clone())); }
             });
         });
+        if self.root != root { return; }
         egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             self.tree(ui, &root, 0, &mut clicked, &mut act);
             let rest = ui.allocate_response(ui.available_size().max(vec2(100.0, 80.0)), Sense::click());
-            rest.context_menu(|ui| menu(ui, &root, true, &mut act));
+            menu(&rest, &root, true, &mut act);
         });
         if let Some(p) = clicked { self.settings_open = false; self.open(p); }
         let Some((what, path)) = act else { return };
@@ -204,7 +210,7 @@ impl App {
             "Rename" => self.prompt = Some((Op::Rename, path.clone(), name(&path))),
             "Open Folder" => self.pick(ui.ctx(), true),
             "Open File" => self.pick(ui.ctx(), false),
-            "Copy Path" => ui.output_mut(|o| o.copied_text = path.display().to_string()),
+            "Copy Path" => ui.ctx().copy_text(path.display().to_string()),
             _ => match Command::new("gio").arg("trash").arg(&path).status() {
                 Ok(s) if s.success() => {
                     self.tabs.retain(|t| t.dirty || !t.path.starts_with(&path));
@@ -221,17 +227,18 @@ impl App {
     pub(super) fn prompt_window(&mut self, ctx: &egui::Context) {
         let Some((op, base, mut text)) = self.prompt.take() else { return };
         let title = match op { Op::File => "New File", Op::Folder => "New Folder", Op::Rename => "Rename", Op::Tag => "Create Tag", Op::Branch => "New Branch" };
-        let (mut done, mut cancel) = (false, false);
-        egui::Window::new(title).collapsible(false).resizable(false).anchor(Align2::CENTER_TOP, vec2(0.0, 80.0)).show(ctx, |ui| {
-            let f = ui.add(egui::TextEdit::singleline(&mut text).desired_width(340.0).hint_text("Enter to confirm, Esc to cancel"));
-            if f.lost_focus() {
-                if ui.input(|i| i.key_pressed(egui::Key::Enter)) { done = true; } else { cancel = true; }
-            } else {
-                f.request_focus();
-            }
-        });
-        if cancel { return; }
-        if !done { self.prompt = Some((op, base, text)); return; }
+        let (done, cancel) = (Cell::new(false), Cell::new(false));
+        let mut open = true;
+        MaterialDialog::new(egui::Id::unique("prompt"), title, &mut open)
+            .content(|ui, _| {
+                let f = ui.add(egui::TextEdit::singleline(&mut text).desired_width(340.0).margin(egui::Margin::symmetric(12, 8)).hint_text("Name"));
+                if f.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) { done.set(true); } else if !f.has_focus() && ui.memory(|m| m.focused().is_none()) { f.request_focus(); }
+            })
+            .text_action("Cancel", || cancel.set(true))
+            .filled_action("OK", || done.set(true))
+            .show(ctx);
+        if cancel.get() || (!open && !done.get()) { return; }
+        if !done.get() { self.prompt = Some((op, base, text)); return; }
         let text = text.trim();
         if text.is_empty() { return; }
         let result = match op {
@@ -269,7 +276,7 @@ impl App {
         let (mut diff, mut ask) = (None, None);
         let busy = self.job.is_some();
         if !self.repo {
-            if ui.button("Initialize Repository").clicked() { self.git(ui.ctx(), vec![cmd(&["init"])]); }
+            if ui.add(MaterialButton::filled("Initialize Repository")).clicked() { self.git(ui.ctx(), vec![cmd(&["init"])]); }
             return;
         }
         self.history(ui, &mut steps);
@@ -283,7 +290,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.strong(format!("{title}  {}", list.len()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if !side && ui.add_enabled(!busy, egui::Button::new(icons::UNDO)).on_hover_text("Discard All Changes").clicked() {
+                        if !side && ui.add_enabled_ui(!busy, |ui| ui::icon(ui, icons::UNDO, "Discard All Changes")).inner.clicked() {
                             ask = Some(list.iter().filter(|c| c.code != '!').map(|c| (c.rel.clone(), c.code)).collect::<Vec<_>>());
                         }
                     });
@@ -292,7 +299,7 @@ impl App {
                     let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
                     let v = ui.visuals().clone();
                     let hover = res.hovered();
-                    if hover { ui.painter().rect_filled(rect, 6.0, v.faint_bg_color); }
+                    ui::state(ui, &res, rect, 10, false);
                     let path = Path::new(&c.rel);
                     let (icon, color) = badge(path);
                     let y = rect.center().y;
@@ -340,16 +347,17 @@ impl App {
     pub(super) fn discard_window(&mut self, ctx: &egui::Context) {
         let Some(list) = self.discard.take() else { return };
         if list.is_empty() { return; }
-        let (mut yes, mut no) = (false, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
-        egui::Window::new("Discard Changes").collapsible(false).resizable(false).anchor(Align2::CENTER_TOP, vec2(0.0, 80.0)).show(ctx, |ui| {
-            ui.set_width(380.0);
-            if list.len() == 1 { ui.label(&list[0].0); } else { ui.label(format!("{} files", list.len())); }
-            ui.label("Edits to tracked files are lost for good. New files go to Trash.");
-            ui.horizontal(|ui| {
-                if ui.button("Discard").clicked() { yes = true; }
-                if ui.button("Cancel").clicked() { no = true; }
-            });
-        });
+        let (yes, no) = (Cell::new(false), Cell::new(false));
+        let mut open = true;
+        MaterialDialog::new(egui::Id::unique("discard"), "Discard Changes", &mut open)
+            .content(|ui, _| {
+                if list.len() == 1 { ui.label(&list[0].0); } else { ui.label(format!("{} files", list.len())); }
+                ui.label("Edits to tracked files are lost for good. New files go to Trash.");
+            })
+            .text_action("Cancel", || no.set(true))
+            .filled_action("Discard", || yes.set(true))
+            .show(ctx);
+        let (yes, no) = (yes.get(), no.get() || (!open && !yes.get()));
         if no { return; }
         if !yes { self.discard = Some(list); return; }
         let mut restore: Vec<String> = ["restore", "--worktree", "--"].map(String::from).to_vec();

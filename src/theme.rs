@@ -1,4 +1,5 @@
-use eframe::egui::{self, Color32, Rounding, Stroke};
+use eframe::egui::{self, Color32, CornerRadius, Stroke};
+use egui_material3::{color::Variant, ColorRole, MaterialTheme};
 use serde_json::Value;
 use std::{fs, path::PathBuf, time::SystemTime};
 
@@ -23,41 +24,6 @@ pub const ACCENTS: [Color32; 6] = [
     Color32::from_rgb(0x00, 0x61, 0xa4),
 ];
 
-fn hsl(c: Color32) -> (f32, f32) {
-    let (r, g, b) = (c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0);
-    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
-    let d = max - min;
-    if d == 0.0 { return (0.0, 0.0); }
-    let h = if max == r { ((g - b) / d).rem_euclid(6.0) } else if max == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
-    (h * 60.0, d / (1.0 - (max + min - 1.0).abs()))
-}
-
-fn tone(h: f32, s: f32, l: f32) -> Color32 {
-    let a = s * l.min(1.0 - l);
-    let f = |n: f32| {
-        let k = (n + h / 30.0) % 12.0;
-        ((l - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)) * 255.0).round() as u8
-    };
-    Color32::from_rgb(f(0.0), f(8.0), f(4.0))
-}
-
-fn scheme(accent: Color32, dark: bool) -> Palette {
-    let (h, s) = hsl(accent);
-    let n = 0.12 * (s / 0.34).min(1.0);
-    if dark {
-        Palette {
-            base: tone(h, n, 0.08), card: tone(h, n, 0.135), high: tone(h, n, 0.175), text: tone(h, n, 0.9),
-            accent: tone(h, (s * 2.5).min(1.0), 0.83), select: tone(h, n * 1.3, 0.31), line: tone(h, n * 0.6, 0.29),
-        }
-    } else {
-        let l = if (35.0..200.0).contains(&h) { 0.32 } else { 0.48 };
-        Palette {
-            base: tone(h, n * 2.5, 0.948), card: tone(h, (n * 8.0).min(1.0), 0.984), high: tone(h, n * 1.5, 0.895), text: tone(h, n * 0.7, 0.115),
-            accent: tone(h, s, l), select: tone(h, (s * 1.9).min(0.75), 0.92), line: tone(h, n, 0.79),
-        }
-    }
-}
-
 pub struct Palette { pub card: Color32, pub base: Color32, pub high: Color32, pub text: Color32, pub accent: Color32, pub select: Color32, pub line: Color32 }
 
 pub fn home() -> PathBuf { PathBuf::from(std::env::var("HOME").unwrap_or_default()) }
@@ -73,64 +39,101 @@ fn hex(v: &Value) -> Option<Color32> {
     Color32::from_hex(s).ok()
 }
 
-pub fn palette(mode: Mode, accent: Color32) -> (Palette, bool) {
+const ROLES: [(ColorRole, &str); 17] = [
+    (ColorRole::Primary, "primary"),
+    (ColorRole::OnPrimary, "on_primary"),
+    (ColorRole::PrimaryContainer, "primary_container"),
+    (ColorRole::OnPrimaryContainer, "on_primary_container"),
+    (ColorRole::SecondaryContainer, "secondary_container"),
+    (ColorRole::OnSecondaryContainer, "on_secondary_container"),
+    (ColorRole::Surface, "surface"),
+    (ColorRole::OnSurface, "on_surface"),
+    (ColorRole::OnSurfaceVariant, "on_surface_variant"),
+    (ColorRole::SurfaceContainerLowest, "surface_container_lowest"),
+    (ColorRole::SurfaceContainerLow, "surface_container_low"),
+    (ColorRole::SurfaceContainer, "surface_container"),
+    (ColorRole::SurfaceContainerHigh, "surface_container_high"),
+    (ColorRole::SurfaceContainerHighest, "surface_container_highest"),
+    (ColorRole::Outline, "outline"),
+    (ColorRole::OutlineVariant, "outline_variant"),
+    (ColorRole::Error, "error"),
+];
+
+pub fn palette(mode: Mode, accent: Color32) -> (Palette, MaterialTheme, bool) {
     let dark = mode.dark();
-    if !mode.dux() { return (scheme(accent, dark), true); }
-    let json: Option<Value> = fs::read_to_string(dux_file()).ok().and_then(|s| serde_json::from_str(&s).ok());
-    let side = if dark { "dark" } else { "light" };
-    let fallback = scheme(ACCENT, dark);
-    let mut found = false;
-    let mut get = |name: &str, other: Color32| {
-        let c = json.as_ref().and_then(|j| {
-            let root = j.get("colors").unwrap_or(j);
-            root.get(side).and_then(|s| s.get(name)).and_then(hex).or_else(|| root.get(name).and_then(|n| n.get(side)).and_then(hex))
-        });
-        found |= c.is_some();
-        c.unwrap_or(other)
+    let seed = if mode.dux() { ACCENT } else { accent };
+    let mut theme = MaterialTheme::from_seed(seed, Variant::TonalSpot, dark, 0.0);
+    let mut found = !mode.dux();
+    if mode.dux() {
+        let json: Option<Value> = fs::read_to_string(dux_file()).ok().and_then(|s| serde_json::from_str(&s).ok());
+        let side = if dark { "dark" } else { "light" };
+        for (role, name) in ROLES {
+            let color = json.as_ref().and_then(|j| {
+                let root = j.get("colors").unwrap_or(j);
+                root.get(side).and_then(|s| s.get(name)).and_then(hex).or_else(|| root.get(name).and_then(|n| n.get(side)).and_then(hex))
+            });
+            if let Some(color) = color {
+                theme.colors.set(role, color);
+                found = true;
+            }
+        }
+    }
+    let role = |r| theme.color(r);
+    let (base, card) = if mode.dux() {
+        (role(ColorRole::Surface), role(ColorRole::SurfaceContainer))
+    } else if dark {
+        (role(ColorRole::SurfaceContainerLowest), role(ColorRole::SurfaceContainer))
+    } else {
+        (role(ColorRole::SurfaceContainer), role(ColorRole::SurfaceContainerLowest))
     };
-    let p = Palette {
-        base: get("surface", fallback.base),
-        card: get("surface_container", fallback.card),
-        high: get("surface_container_high", fallback.high),
-        text: get("on_surface", fallback.text),
-        accent: get("primary", fallback.accent),
-        select: get("secondary_container", fallback.select),
-        line: get("outline_variant", fallback.line),
+    let palette = Palette {
+        base,
+        card,
+        high: role(ColorRole::SurfaceContainerHigh),
+        text: role(ColorRole::OnSurface),
+        accent: role(ColorRole::Primary),
+        select: role(ColorRole::SecondaryContainer),
+        line: role(ColorRole::OutlineVariant),
     };
-    (p, found)
+    (palette, theme, found)
 }
 
 pub fn apply(ctx: &egui::Context, mode: Mode, accent: Color32) -> bool {
-    let (p, found) = palette(mode, accent);
+    let (p, theme, found) = palette(mode, accent);
+    MaterialTheme::set(ctx, theme);
+    ctx.set_theme(if mode.dark() { egui::Theme::Dark } else { egui::Theme::Light });
     let mut v = if mode.dark() { egui::Visuals::dark() } else { egui::Visuals::light() };
     v.panel_fill = p.base;
     v.window_fill = p.card;
     v.extreme_bg_color = p.card;
+    v.text_edit_bg_color = Some(p.high);
     v.faint_bg_color = p.high;
     v.override_text_color = Some(p.text);
     v.hyperlink_color = p.accent;
     v.selection.bg_fill = p.select;
     v.selection.stroke = Stroke::new(1.0_f32, p.accent);
     v.text_cursor.stroke = Stroke::new(2.0_f32, p.accent);
-    v.window_rounding = Rounding::same(24.0);
-    v.menu_rounding = Rounding::same(14.0);
+    v.window_corner_radius = CornerRadius::same(24);
+    v.menu_corner_radius = CornerRadius::same(16);
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.line);
     for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
-        w.rounding = Rounding::same(16.0);
+        w.corner_radius = CornerRadius::same(12);
+        w.expansion = 0.0;
     }
-    for w in [&mut v.widgets.inactive, &mut v.widgets.open] {
+    for w in [&mut v.widgets.inactive, &mut v.widgets.open, &mut v.widgets.hovered, &mut v.widgets.active] {
         w.bg_fill = p.high;
         w.weak_bg_fill = p.high;
+        w.bg_stroke = Stroke::NONE;
     }
-    v.widgets.hovered.weak_bg_fill = p.select;
-    v.widgets.active.weak_bg_fill = p.select;
+    v.widgets.hovered.weak_bg_fill = p.high.lerp_to_gamma(p.text, 0.08);
+    v.widgets.active.weak_bg_fill = p.high.lerp_to_gamma(p.text, 0.14);
     ctx.set_visuals(v);
-    ctx.style_mut(|s| {
+    ctx.global_style_mut(|s| {
         s.spacing.button_padding = egui::vec2(12.0, 6.0);
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
         s.spacing.interact_size.y = 30.0;
-        s.spacing.menu_margin = egui::Margin::same(10.0);
-        s.spacing.window_margin = egui::Margin::same(20.0);
+        s.spacing.scroll = egui::style::ScrollStyle::floating();
+        s.spacing.scroll.fade.strength = 0.0;
     });
     found
 }
