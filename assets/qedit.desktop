@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=QEdit
+GenericName=Code Editor
+Comment=Lightweight code editor
+Exec=qedit %f
+Icon=qedit
+Terminal=false
+Categories=Development;TextEditor;
+MimeType=text/plain;text/html;text/css;text/x-python;text/javascript;inode/directory;
+StartupWMClass=qedit
