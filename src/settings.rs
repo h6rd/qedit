@@ -1,4 +1,4 @@
-use super::{icons, theme, App};
+use super::{icons, shapes, theme, App};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke};
 
 const ROW: f32 = 64.0;
@@ -55,7 +55,8 @@ fn round_button(ui: &mut egui::Ui, center: egui::Pos2, icon: &str) -> bool {
     let res = ui.interact(rect, ui.id().with(icon), Sense::click());
     let v = ui.visuals();
     let fill = if res.hovered() { v.selection.bg_fill } else { v.faint_bg_color };
-    ui.painter().circle_filled(center, 20.0, fill);
+    let t = ui.ctx().animate_bool(res.id, res.hovered());
+    shapes::blob(ui.painter(), center, 21.0, 4.0, 0.2 * t, 0.8 * t, fill);
     ui.painter().text(center, Align2::CENTER_CENTER, icon, icons::font(20.0), v.text_color());
     res.clicked()
 }
@@ -94,6 +95,11 @@ impl App {
                 let ring = if selected { Stroke::new(3.0_f32, v.selection.stroke.color) } else { v.widgets.noninteractive.bg_stroke };
                 let color = if selected { v.selection.stroke.color } else { v.text_color() };
                 ui.painter().rect_stroke(preview, 16.0, ring);
+                if selected {
+                    let corner = preview.right_top() + vec2(-14.0, 14.0);
+                    shapes::blob(ui.painter(), corner, 11.0, 8.0, 0.18, 0.0, v.selection.stroke.color);
+                    ui.painter().text(corner, Align2::CENTER_CENTER, icons::CHECK, icons::font(13.0), v.panel_fill);
+                }
                 ui.painter().text(pos2(rect.center().x, rect.bottom() - 13.0), Align2::CENTER_CENTER, label, FontId::proportional(13.0), color);
                 if res.clicked() { self.mode = mode; }
             }
@@ -110,8 +116,9 @@ impl App {
             for color in theme::ACCENTS {
                 let (rect, res) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
                 let selected = self.accent == color;
-                ui.painter().circle_filled(rect.center(), if selected { 14.0 } else { 18.0 }, color);
-                if selected { ui.painter().circle_stroke(rect.center(), 19.0, Stroke::new(2.0_f32, ui.visuals().selection.stroke.color)); }
+                let t = ui.ctx().animate_bool(res.id, selected);
+                shapes::blob(ui.painter(), rect.center(), 18.0 + 2.0 * t, 8.0, 0.18 * t, 0.8 * t, color);
+                if selected { ui.painter().text(rect.center(), Align2::CENTER_CENTER, icons::CHECK, icons::font(18.0), Color32::WHITE); }
                 if res.clicked() { self.accent = color; }
             }
             self.custom_accent(ui);
@@ -124,12 +131,9 @@ impl App {
         let id = ui.id().with("custom_accent");
         let custom = !theme::ACCENTS.contains(&self.accent);
         let v = ui.visuals();
-        if custom {
-            ui.painter().circle_filled(rect.center(), 14.0, self.accent);
-            ui.painter().circle_stroke(rect.center(), 19.0, Stroke::new(2.0_f32, v.selection.stroke.color));
-        } else {
-            ui.painter().circle_filled(rect.center(), 18.0, v.faint_bg_color);
-        }
+        let t = ui.ctx().animate_bool(res.id, custom);
+        let fill = if custom { self.accent } else { v.faint_bg_color };
+        shapes::blob(ui.painter(), rect.center(), 18.0 + 2.0 * t, 8.0, 0.18 * t, 0.8 * t, fill);
         let ink = if !custom { v.text_color() } else if u32::from(self.accent.r()) * 3 + u32::from(self.accent.g()) * 6 + u32::from(self.accent.b()) > 1280 { Color32::BLACK } else { Color32::WHITE };
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, icons::ADD, icons::font(18.0), ink);
         if res.clicked() { ui.memory_mut(|m| m.toggle_popup(id)); }

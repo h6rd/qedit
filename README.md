@@ -1,8 +1,12 @@
-# QEdit
+<div align="center">
+  <img src="assets/qedit.svg" width="96" height="96">
 
-A small, fast code editor.
+  # QEdit
 
-![QEdit](assets/screenshot.png)
+  A small, fast code editor.
+
+  ![QEdit](assets/screenshot.png)
+</div>
 
 ## Features
 
