@@ -27,6 +27,8 @@ struct App {
     root: PathBuf,
     recent: Vec<PathBuf>,
     switch_armed: Option<PathBuf>,
+    picked: Option<PathBuf>,
+    trash_ask: Option<PathBuf>,
     expanded: HashSet<PathBuf>,
     view: View,
     sidebar: bool,
@@ -138,7 +140,7 @@ impl App {
         theme::apply(&cc.egui_ctx, mode, accent);
         let recent = saved["recent"].as_array().map_or_else(Vec::new, |list| list.iter().filter_map(|v| v.as_str().map(PathBuf::from)).filter(|p| p.is_dir()).take(RECENT).collect());
         let mut app = App {
-            recent, switch_armed: None, root, expanded: HashSet::new(), view: View::Files, sidebar: true, panel: false, dialog: None, gutter: Default::default(), prompt: None, top: PathBuf::new(), marks: HashMap::new(), settings_open: false, tick: Instant::now(),
+            recent, switch_armed: None, picked: None, trash_ask: None, root, expanded: HashSet::new(), view: View::Files, sidebar: true, panel: false, dialog: None, gutter: Default::default(), prompt: None, top: PathBuf::new(), marks: HashMap::new(), settings_open: false, tick: Instant::now(),
             tabs: Vec::new(), active: 0, reveal: false, cursor: (1, 1), mode, accent, search: Default::default(), selection: None, formatting: None, previews: HashSet::new(), markdown: Default::default(),
             font: saved["font"].as_f64().unwrap_or(14.0) as f32, hidden: saved["hidden"].as_bool().unwrap_or(true),
             stamp: theme::dux_stamp(), live: Arc::new(Live::default()), server: None,
@@ -257,6 +259,8 @@ impl App {
         self.discard = None;
         self.close_armed = None;
         self.switch_armed = None;
+        self.picked = None;
+        self.trash_ask = None;
         self.quit_armed = false;
         self.cursor = (1, 1);
         self.message.clear();
@@ -416,7 +420,8 @@ impl App {
         let mut format = None;
         let selection = &mut self.selection;
         let formattable = format::supported(&kind);
-        let area = egui::ScrollArea::both().id_salt(&t.path).auto_shrink(false).show(ui, |ui| {
+        let bars = ui.available_rect_before_wrap().shrink2(vec2(18.0, 3.0));
+        let area = egui::ScrollArea::both().id_salt(&t.path).scroll_bar_rect(bars).auto_shrink(false).show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.add_space(6.0);
                 let numbers: Vec<String> = (1..=t.text.split('\n').count()).map(|n| format!("{n:>5}")).collect();
@@ -445,6 +450,26 @@ impl App {
                 let items = [("Format Selection", formattable && selection.is_some()), ("Format File  (Shift+Alt+F)", formattable)];
                 if let Some(k) = ui::context(&out.response.response, &items) { format = Some(k == 0); }
                 gutter::side(ui.painter(), out.galley_pos, &out.galley, marks);
+                if out.response.dragged() {
+                    if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
+                        let view = ui.clip_rect();
+                        let push = |at: f32, low: f32, high: f32| (low + 32.0 - at).clamp(0.0, 48.0) - (at - high + 32.0).clamp(0.0, 48.0);
+                        let delta = vec2(push(p.x, view.left(), view.right()), push(p.y, view.top(), view.bottom()));
+                        if delta != egui::Vec2::ZERO {
+                            ui.scroll_with_delta_animation(delta * 0.5, egui::style::ScrollAnimation::none());
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                }
+                let leftward = ui.input(|i| i.key_pressed(egui::Key::Home) || i.key_pressed(egui::Key::ArrowLeft));
+                if leftward && out.response.has_focus() {
+                    if let Some(r) = out.cursor_range {
+                        let index = r.primary.index.0;
+                        if index == 0 || t.text.chars().nth(index - 1) == Some('\n') {
+                            ui.scroll_with_delta_animation(vec2(1.0e7, 0.0), egui::style::ScrollAnimation::none());
+                        }
+                    }
+                }
                 self.search.paint(ui, &out.galley, out.galley_pos, &t.text, target);
                 if let Some(r) = out.cursor_range {
                     let (mut line, mut col) = (1, 1);
@@ -546,6 +571,8 @@ impl eframe::App for App {
         self.finish_format();
         if !self.settings_open && !self.previewing() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT | egui::Modifiers::SHIFT, egui::Key::F)) { self.start_format(ctx, false); }
         if key(egui::Key::S) { self.save(); }
+        let browsing = self.sidebar && !self.settings_open && matches!(self.view, View::Files) && self.prompt.is_none() && self.trash_ask.is_none() && ctx.memory(|m| m.focused().is_none());
+        if browsing && self.picked.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) { self.trash_ask = self.picked.clone(); }
         if key(egui::Key::O) { self.pick(ctx, true); }
         if key(egui::Key::B) { self.sidebar = !self.sidebar; }
         if key(egui::Key::J) { self.panel = !self.panel; }
@@ -555,6 +582,7 @@ impl eframe::App for App {
         let side = egui::Frame::new().fill(v.panel_fill);
         let (base, card) = (v.panel_fill, v.extreme_bg_color);
 
+        root.painter().rect_filled(root.max_rect(), 0, base);
         egui::Panel::bottom("status").exact_size(30.0).show_separator_line(false).frame(side.inner_margin(egui::Margin::symmetric(12, 2))).show(root, |ui| self.status_bar(ui));
         egui::Panel::left("activity").exact_size(56.0).resizable(false).show_separator_line(false).frame(side).show(root, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
@@ -582,10 +610,12 @@ impl eframe::App for App {
             });
         }
         if self.panel {
-            let frame = egui::Frame::new().fill(card).corner_radius(20).inner_margin(egui::Margin::same(12)).outer_margin(egui::Margin { left: 0, right: 8, top: 0, bottom: 2 });
-            egui::Panel::bottom("output").resizable(true).default_size(180.0).show_separator_line(false).frame(frame).show(root, |ui| {
-                ui.strong("OUTPUT");
-                egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| { ui.monospace(&self.log); });
+            let outer = side.inner_margin(egui::Margin { left: 0, right: 8, top: 0, bottom: 2 });
+            egui::Panel::bottom("output").resizable(true).default_size(180.0).show_separator_line(false).frame(outer).show(root, |ui| {
+                egui::Frame::new().fill(card).corner_radius(20).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
+                    ui.strong("OUTPUT");
+                    egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| { ui.monospace(&self.log); });
+                });
             });
         }
         let margin = egui::Margin { left: 0, right: 8, top: 8, bottom: 4 };
@@ -608,6 +638,7 @@ impl eframe::App for App {
         });
         self.prompt_window(ctx);
         self.discard_window(ctx);
+        self.trash_window(ctx);
     }
 }
 

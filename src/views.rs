@@ -168,7 +168,10 @@ impl App {
         items.sort_by_key(|x| (x.0, x.1.to_lowercase()));
         for (is_file, label, path) in items {
             let open = self.expanded.contains(&path);
-            let selected = self.tabs.get(self.active).is_some_and(|t| t.path == path);
+            let selected = match &self.picked {
+                Some(picked) => *picked == path,
+                None => self.tabs.get(self.active).is_some_and(|t| t.path == path),
+            };
             let mark = self.marks.get(&path).copied();
             let res = row(ui, depth, (!is_file).then_some(open), &path, &label, selected, mark.map(tint));
             let end = pos2(res.rect.left() + ui.clip_rect().width().min(res.rect.width()) - 12.0, res.rect.center().y);
@@ -176,6 +179,7 @@ impl App {
                 ui.painter().circle_filled(end - vec2(18.0, 0.0), 4.0, ui.visuals().text_color());
             }
             if let Some(c) = mark { ui.painter().text(end, Align2::CENTER_CENTER, c, FontId::proportional(13.0), tint(c)); }
+            if res.clicked() || res.secondary_clicked() { self.picked = Some(path.clone()); }
             if res.clicked() {
                 if is_file { *clicked = Some(path.clone()); }
                 else if !self.expanded.remove(&path) { self.expanded.insert(path.clone()); }
@@ -188,6 +192,8 @@ impl App {
     pub(super) fn explorer(&mut self, ui: &mut egui::Ui) {
         let root = self.root.clone();
         let (mut clicked, mut act) = (None, None);
+        let outside = ui.input(|i| i.pointer.any_pressed()) && !ui.rect_contains_pointer(ui.max_rect());
+        if outside && self.trash_ask.is_none() { self.picked = None; }
         ui.horizontal(|ui| {
             let title = format!("{}  {}", name(&root).to_uppercase(), icons::KEYBOARD_ARROW_DOWN);
             let project = ui::chip(ui, &title, false).on_hover_text("Recent projects");
@@ -216,17 +222,41 @@ impl App {
             "Open Folder" => self.pick(ui.ctx(), true),
             "Open File" => self.pick(ui.ctx(), false),
             "Copy Path" => ui.ctx().copy_text(path.display().to_string()),
-            _ => match Command::new("gio").arg("trash").arg(&path).status() {
-                Ok(s) if s.success() => {
-                    self.tabs.retain(|t| t.dirty || !t.path.starts_with(&path));
-                    self.active = self.active.min(self.tabs.len().saturating_sub(1));
-                    if let Ok(mut b) = self.live.buffers.lock() { b.retain(|p, _| !p.starts_with(&path)); }
-                    self.bump();
-                    self.refresh();
-                }
-                _ => self.status = "Move to Trash failed (gio)".into(),
-            },
+            _ => self.trash(&path),
         }
+    }
+
+    fn trash(&mut self, path: &Path) {
+        match Command::new("gio").arg("trash").arg(path).status() {
+            Ok(s) if s.success() => {
+                self.picked = None;
+                self.tabs.retain(|t| t.dirty || !t.path.starts_with(path));
+                self.active = self.active.min(self.tabs.len().saturating_sub(1));
+                if let Ok(mut b) = self.live.buffers.lock() { b.retain(|p, _| !p.starts_with(path)); }
+                self.bump();
+                self.refresh();
+            }
+            _ => self.status = "Move to Trash failed (gio)".into(),
+        }
+    }
+
+    pub(super) fn trash_window(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.trash_ask.take() else { return };
+        let (yes, no) = (Cell::new(false), Cell::new(false));
+        let mut open = true;
+        let label = name(&path);
+        MaterialDialog::new(egui::Id::unique("trash"), "Move to Trash", &mut open)
+            .min_width(400.0)
+            .max_width(400.0)
+            .content(|ui, _| {
+                ui.label(&label);
+                if path.is_dir() { ui.label("The folder and everything inside it goes to Trash."); }
+            })
+            .text_action("Cancel", || no.set(true))
+            .filled_action("Delete", || yes.set(true))
+            .show(ctx);
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) { yes.set(true); }
+        if yes.get() { self.trash(&path); } else if !no.get() && open { self.trash_ask = Some(path); }
     }
 
     pub(super) fn prompt_window(&mut self, ctx: &egui::Context) {
