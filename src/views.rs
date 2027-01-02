@@ -71,8 +71,13 @@ pub(super) fn parse_diff(raw: &str) -> Vec<Line> {
 }
 
 pub fn show_diff(ui: &mut egui::Ui, d: &Diff, kind: &str, dark: bool, size: f32) {
-    ui.weak(format!("{}  ·  {}", d.rel, if !d.rev.is_empty() { d.rev.as_str() } else if d.staged { "HEAD → Staged" } else { "Index → Working Tree" }));
-    if d.rows.is_empty() { ui.label("No text differences"); return; }
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        ui.weak(format!("{}  ·  {}", d.rel, if !d.rev.is_empty() { d.rev.as_str() } else if d.staged { "HEAD › Staged" } else { "Index › Working Tree" }));
+    });
+    ui.add_space(4.0);
+    if d.rows.is_empty() { ui.vertical_centered(|ui| ui.label("No text differences")); return; }
     let color = ui.visuals().text_color();
     ui.spacing_mut().item_spacing.y = 0.0;
     egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, size + 6.0, d.rows.len(), |ui, range| {
@@ -230,8 +235,10 @@ impl App {
         let (done, cancel) = (Cell::new(false), Cell::new(false));
         let mut open = true;
         MaterialDialog::new(egui::Id::unique("prompt"), title, &mut open)
+            .min_width(400.0)
+            .max_width(400.0)
             .content(|ui, _| {
-                let f = ui.add(egui::TextEdit::singleline(&mut text).desired_width(340.0).margin(egui::Margin::symmetric(12, 8)).hint_text("Name"));
+                let f = ui.add(egui::TextEdit::singleline(&mut text).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(12, 8)).hint_text("Name"));
                 if f.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) { done.set(true); } else if !f.has_focus() && ui.memory(|m| m.focused().is_none()) { f.request_focus(); }
             })
             .text_action("Cancel", || cancel.set(true))
@@ -350,6 +357,8 @@ impl App {
         let (yes, no) = (Cell::new(false), Cell::new(false));
         let mut open = true;
         MaterialDialog::new(egui::Id::unique("discard"), "Discard Changes", &mut open)
+            .min_width(400.0)
+            .max_width(400.0)
             .content(|ui, _| {
                 if list.len() == 1 { ui.label(&list[0].0); } else { ui.label(format!("{} files", list.len())); }
                 ui.label("Edits to tracked files are lost for good. New files go to Trash.");

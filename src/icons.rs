@@ -2,9 +2,6 @@ use eframe::egui::{self, FontData, FontDefinitions, FontFamily, FontId, FontTwea
 use egui_material3::{fonts, tokens::typography};
 use std::sync::Arc;
 
-pub const FOLDER_COPY: &str = "\u{ebbd}";
-pub const FORK_RIGHT: &str = "\u{ebac}";
-pub const SETTINGS: &str = "\u{e8b8}";
 pub const REFRESH: &str = "\u{e5d5}";
 pub const UNDO: &str = "\u{e166}";
 pub const ADD: &str = "\u{e145}";
@@ -18,8 +15,6 @@ pub const KEYBOARD_ARROW_DOWN: &str = "\u{e313}";
 pub const CHEVRON_RIGHT: &str = "\u{e5cc}";
 pub const PLAY_ARROW: &str = "\u{e037}";
 pub const STOP: &str = "\u{e047}";
-pub const SYNC: &str = "\u{e627}";
-pub const CLOUD_UPLOAD: &str = "\u{e2c3}";
 pub const CALL_SPLIT: &str = "\u{e0b6}";
 
 pub fn font(size: f32) -> FontId { FontId::new(size, FontFamily::Name("icons".into())) }
